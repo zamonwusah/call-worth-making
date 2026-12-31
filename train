@@ -1,0 +1,53 @@
+"""Rank sales leads by behaviour, and see how response changes with repeat calls."""
+import json
+import joblib
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from sklearn.compose import make_column_transformer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+# Behaviour and contact history only. No age, job or marital status.
+# 'duration' is left out: it is only known after the call (data leakage).
+CAT = ["contact", "day_of_week", "poutcome"]
+NUM = ["campaign", "previous", "contacted_before"]
+
+df = pd.read_csv("data/bank.csv", sep=";")
+df["y"] = (df.y == "yes").astype(int)
+df["contacted_before"] = (df.pdays != 999).astype(int)
+
+# Rows are in date order: learn from the past, test on the later 20%.
+cut = int(len(df) * 0.8)
+train, test = df.iloc[:cut], df.iloc[cut:]
+model = make_pipeline(
+    make_column_transformer((OneHotEncoder(handle_unknown="ignore"), CAT),
+                            (StandardScaler(), NUM)),
+    LogisticRegression(max_iter=1000))
+model.fit(train[CAT + NUM], train.y)
+score = model.predict_proba(test[CAT + NUM])[:, 1]
+
+top = test.y.to_numpy()[np.argsort(-score, kind="stable")][:len(test) // 5]
+metrics = {"test_auc": roc_auc_score(test.y, score),
+           "train_rate": train.y.mean(), "test_rate": test.y.mean(),
+           "top20_rate": top.mean(), "top20_lift": top.mean() / test.y.mean(),
+           "share_of_sales_in_top20": top.sum() / test.y.sum()}
+print(json.dumps({k: round(float(v), 3) for k, v in metrics.items()}, indent=2))
+json.dump(metrics, open("outputs/metrics.json", "w"), default=float, indent=2)
+
+a = df.groupby(df.campaign.clip(upper=8)).y.agg(["mean", "count"])
+print(a.round(3))
+ax = (a["mean"] * 100).plot.bar(figsize=(8, 4), rot=0)
+ax.set(title="Share saying yes, by calls made this campaign (8 = 8 or more)",
+       xlabel="Calls", ylabel="% yes")
+plt.tight_layout()
+plt.savefig("outputs/attempts.png", dpi=160)
+joblib.dump(model, "outputs/model.joblib")
+
+# Baseline a sales team could use without any model: previous buyers first.
+base = roc_auc_score(test.y, (test.poutcome == "success").astype(int))
+print("baseline_auc (previous success only):", round(base, 3))
